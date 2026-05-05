@@ -5,116 +5,166 @@ import gspread
 from oauth2client.service_account import ServiceAccountCredentials
 
 # ---------------- CONFIG ----------------
-st.set_page_config(page_title="Portfolio Tracker", page_icon="💰")
+st.set_page_config(page_title="Wealth Tracker", page_icon="💰")
 
 SHEET_NAME = "Stock Portfolio"
 
 # ---------------- GOOGLE SHEETS ----------------
 @st.cache_resource
-def connect_sheet():
+def connect_sheets():
     scope = [
         "https://spreadsheets.google.com/feeds",
         "https://www.googleapis.com/auth/drive"
     ]
 
-    creds = ServiceAccountCredentials.from_json_keyfile_name(
-        "credentials.json", scope
+    creds = ServiceAccountCredentials.from_json_keyfile_dict(
+        st.secrets["google"], scope
     )
 
     client = gspread.authorize(creds)
-    sheet = client.open(SHEET_NAME).sheet1
+    spreadsheet = client.open(SHEET_NAME)
 
-    return sheet
+    return {
+        "stocks": spreadsheet.worksheet("Stocks"),
+        "mf": spreadsheet.worksheet("MutualFunds"),
+        "gold": spreadsheet.worksheet("Gold"),
+        "fd": spreadsheet.worksheet("FD")
+    }
 
 # ---------------- PRICE FETCH ----------------
 @st.cache_data(ttl=300)
 def get_ltp(symbol):
     try:
         symbol = symbol.replace("NSE:", "").replace("-EQ", ".NS")
-        data = yf.Ticker(symbol).history(period="1d")
-        return float(data["Close"].iloc[-1])
+        return float(yf.Ticker(symbol).history(period="1d")["Close"].iloc[-1])
     except:
         return 0
 
-# ---------------- ADD / SIP STOCK ----------------
+# ---------------- STOCK FUNCTIONS ----------------
+def load_stock_data():
+    sheet = connect_sheets()["stocks"]
+    return pd.DataFrame(sheet.get_all_records())
+
 def add_stock(symbol, qty, price, tax):
-    sheet = connect_sheet()
+    sheet = connect_sheets()["stocks"]
     records = sheet.get_all_records()
 
     for i, row in enumerate(records):
         if row["Stock"] == symbol:
-            old_qty = row["Qty"]
-            old_avg = row["Avg Price"]
-
-            new_qty = old_qty + qty
-
-            new_avg = ((old_qty * old_avg) + (qty * price)) / new_qty
+            new_qty = row["Qty"] + qty
+            new_avg = ((row["Qty"] * row["Avg Price"]) + (qty * price)) / new_qty
             invested = new_qty * new_avg
 
             sheet.update(f"B{i+2}:D{i+2}", [[new_qty, new_avg, invested]])
             return
 
-    invested = qty * price
-    sheet.append_row([symbol, qty, price, invested, 0, 0, tax])
+    sheet.append_row([symbol, qty, price, qty * price, 0, 0, tax])
 
-# ---------------- LOAD DATA ----------------
-def load_data():
-    sheet = connect_sheet()
-    data = sheet.get_all_records()
-    return pd.DataFrame(data)
+# ---------------- TABS ----------------
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    "💼 Net Worth",
+    "📈 Stocks",
+    "📊 Mutual Funds",
+    "🥇 Gold/Silver",
+    "🏦 FD/RD/PF"
+])
 
-# ---------------- UI ----------------
-st.title("📈 Stocks & ETF Portfolio")
+# =========================================================
+# 💼 TAB 1: NET WORTH
+# =========================================================
+with tab1:
+    st.title("💼 Net Worth Dashboard")
 
-# -------- ADD STOCK --------
-st.subheader("➕ Add / SIP Investment")
+    # ---- STOCKS ----
+    stock_df = load_stock_data()
+    stock_total = 0
 
-col1, col2, col3, col4 = st.columns(4)
+    if not stock_df.empty:
+        for _, row in stock_df.iterrows():
+            ltp = get_ltp(row["Stock"])
+            stock_total += row["Qty"] * ltp
 
-symbol = col1.text_input("Stock (e.g. INFY or TCS)")
-qty = col2.number_input("Qty", min_value=1)
-price = col3.number_input("Buy Price")
-tax = col4.number_input("Tax")
+    # ---- MF ----
+    mf_sheet = connect_sheets()["mf"]
+    mf_df = pd.DataFrame(mf_sheet.get_all_records())
+    mf_total = mf_df["Value"].sum() if not mf_df.empty else 0
 
-if st.button("Add / SIP"):
-    if symbol:
-        symbol = symbol.upper()
-        add_stock(symbol, qty, price, tax)
-        st.success("Updated Successfully")
-    else:
-        st.error("Enter stock name")
+    # ---- GOLD ----
+    gold_sheet = connect_sheets()["gold"]
+    gold_df = pd.DataFrame(gold_sheet.get_all_records())
+    gold_total = gold_df["Value"].sum() if not gold_df.empty else 0
 
-# -------- DISPLAY --------
-st.subheader("📊 Portfolio")
+    # ---- FD ----
+    fd_sheet = connect_sheets()["fd"]
+    fd_df = pd.DataFrame(fd_sheet.get_all_records())
+    fd_total = fd_df["Value"].sum() if not fd_df.empty else 0
 
-df = load_data()
+    total = stock_total + mf_total + gold_total + fd_total
 
-if not df.empty:
-    ltp_list = []
-    value_list = []
-    profit_list = []
-    total = 0
+    st.metric("🔥 Total Net Worth", f"₹{total:,.2f}")
 
-    for _, row in df.iterrows():
-        ltp = get_ltp(row["Stock"])
-        value = row["Qty"] * ltp
-        invested = row["Invested"]
+# =========================================================
+# 📈 TAB 2: STOCKS
+# =========================================================
+with tab2:
+    st.title("📈 Stocks & ETF")
 
-        profit = value - invested - row["Tax"]
+    st.subheader("➕ Add / SIP Investment")
 
-        ltp_list.append(ltp)
-        value_list.append(value)
-        profit_list.append(profit)
+    c1, c2, c3, c4 = st.columns(4)
+    symbol = c1.text_input("Stock")
+    qty = c2.number_input("Qty", min_value=1)
+    price = c3.number_input("Buy Price")
+    tax = c4.number_input("Tax")
 
-        total += value
+    if st.button("Add / SIP"):
+        if symbol:
+            add_stock(symbol.upper(), qty, price, tax)
+            st.success("Updated")
+        else:
+            st.error("Enter stock")
 
-    df["LTP"] = ltp_list
-    df["Value"] = value_list
-    df["P&L"] = profit_list
+    df = load_stock_data()
 
-    st.dataframe(df, use_container_width=True)
+    if not df.empty:
+        ltp, value, pnl = [], [], []
+        total = 0
 
-    st.success(f"💰 Total Value: ₹{total:,.2f}")
+        for _, row in df.iterrows():
+            l = get_ltp(row["Stock"])
+            v = row["Qty"] * l
+            p = v - row["Invested"] - row["Tax"]
 
-else:
-    st.info("No data yet. Add your first stock 🚀")
+            ltp.append(l)
+            value.append(v)
+            pnl.append(p)
+
+            total += v
+
+        df["LTP"] = ltp
+        df["Value"] = value
+        df["P&L"] = pnl
+
+        st.dataframe(df, use_container_width=True)
+        st.success(f"Total: ₹{total:,.2f}")
+
+# =========================================================
+# 📊 TAB 3: MUTUAL FUNDS
+# =========================================================
+with tab3:
+    st.title("📊 Mutual Funds")
+    st.info("Add MF logic similar to stocks (NAV-based)")
+
+# =========================================================
+# 🥇 TAB 4: GOLD
+# =========================================================
+with tab4:
+    st.title("🥇 Gold & Silver")
+    st.info("Store grams + price in sheet")
+
+# =========================================================
+# 🏦 TAB 5: FD
+# =========================================================
+with tab5:
+    st.title("🏦 FD / RD / PF")
+    st.info("Store bank-wise entries in sheet")
